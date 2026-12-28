@@ -210,13 +210,7 @@ pub fn start(
         instances_generation: 0,
     };
 
-    let mut state_file_watching = BackendStateFileWatching {
-        watcher,
-        watching: HashMap::new(),
-        watch_target_to_path: HashMap::new(),
-        symlink_src_to_links: Default::default(),
-        symlink_link_to_src: Default::default(),
-    };
+    let mut state_file_watching = BackendStateFileWatching::new(watcher);
 
     // Create initial directories
     let _ = std::fs::create_dir_all(&directories.instances_dir);
@@ -295,15 +289,26 @@ pub enum WatchTarget {
     },
 }
 
+impl WatchTarget {
+    // Most targets refer to a single path, so watching a new path replaces the old one.
+    // These targets are shared by many paths, which must all be watched at the same time
+    fn allows_multiple_paths(&self) -> bool {
+        matches!(self, Self::InvalidInstanceDir | Self::InstanceWorldDir { .. })
+    }
+}
+
 pub struct BackendStateInstances {
     pub instances: IdSlab<Instance>,
     pub instances_generation: usize,
 }
 
+type FilesystemWatcher =
+    notify_debouncer_full::Debouncer<notify::RecommendedWatcher, notify_debouncer_full::RecommendedCache>;
+
 pub struct BackendStateFileWatching {
-    watcher: notify_debouncer_full::Debouncer<notify::RecommendedWatcher, notify_debouncer_full::RecommendedCache>,
+    watcher: FilesystemWatcher,
     watching: HashMap<Arc<Path>, WatchTarget>,
-    watch_target_to_path: HashMap<WatchTarget, Arc<Path>>,
+    watch_target_to_paths: HashMap<WatchTarget, FxHashSet<Arc<Path>>>,
     symlink_src_to_links: HashMap<Arc<Path>, IndexSet<Arc<Path>>>,
     symlink_link_to_src: HashMap<Arc<Path>, Arc<Path>>,
 }
@@ -1882,6 +1887,16 @@ impl<'a> Drop for WatchDisableState<'a> {
 }
 
 impl BackendStateFileWatching {
+    pub fn new(watcher: FilesystemWatcher) -> Self {
+        Self {
+            watcher,
+            watching: Default::default(),
+            watch_target_to_paths: Default::default(),
+            symlink_src_to_links: Default::default(),
+            symlink_link_to_src: Default::default(),
+        }
+    }
+
     pub fn watch_filesystem(&mut self, path: Arc<Path>, target: WatchTarget) {
         let Ok(canonical) = path.canonicalize() else {
             return;
@@ -1906,11 +1921,9 @@ impl BackendStateFileWatching {
             }
         };
 
-        if let Some(old_path) = self.watch_target_to_path.get(&target)
-            && old_path == &path
-        {
-            let old_canonical = self.symlink_link_to_src.get(old_path).cloned().unwrap_or(old_path.clone());
-            if old_canonical == canonical {
+        if self.watching.get(&path) == Some(&target) {
+            let old_canonical = self.symlink_link_to_src.get(&path).unwrap_or(&path);
+            if old_canonical == &canonical {
                 return;
             }
         }
@@ -1926,12 +1939,17 @@ impl BackendStateFileWatching {
             return;
         }
 
-        if let Some(old_path) = self.watch_target_to_path.get(&target) {
-            self.remove(&old_path.clone());
+        // The path might have been watched as a different target
+        self.remove(&path);
+
+        if !target.allows_multiple_paths() {
+            for old_path in self.watch_target_to_paths.remove(&target).unwrap_or_default() {
+                self.remove(&old_path);
+            }
         }
 
         self.watching.insert(path.clone(), target);
-        self.watch_target_to_path.insert(target, path.clone());
+        self.watch_target_to_paths.entry(target).or_default().insert(path.clone());
 
         if canonical != path {
             self.symlink_src_to_links.entry(canonical.clone()).or_default().insert(path.clone());
@@ -1968,7 +1986,12 @@ impl BackendStateFileWatching {
             }
         }
         if let Some(target) = self.watching.remove(path) {
-            self.watch_target_to_path.remove(&target);
+            if let Some(paths) = self.watch_target_to_paths.get_mut(&target) {
+                paths.remove(path);
+                if paths.is_empty() {
+                    self.watch_target_to_paths.remove(&target);
+                }
+            }
             Some(target)
         } else {
             None
@@ -1984,10 +2007,10 @@ impl BackendStateFileWatching {
         ];
         let content_folder_targets = ContentFolder::iter().map(|folder| WatchTarget::InstanceContentDir { id, folder });
         for target in targets.into_iter().chain(content_folder_targets) {
-            if let Some(path) = self.watch_target_to_path.remove(&target) {
+            for path in self.watch_target_to_paths.remove(&target).unwrap_or_default() {
                 self.remove(&path);
                 _ = self.watcher.unwatch(&path);
-            };
+            }
         }
     }
 
@@ -2092,6 +2115,7 @@ enum PrelaunchModCopySource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worlds::tests::TestDir;
 
     #[test]
     fn only_rejected_credentials_are_discarded() {
@@ -2104,5 +2128,77 @@ mod tests {
         assert!(!status(StatusCode::SERVICE_UNAVAILABLE).is_credentials_rejected());
         assert!(!LoginError::from(MsaAuthorizationError::InternalError).is_credentials_rejected());
         assert!(!LoginError::CancelledByUser.is_credentials_rejected());
+    }
+
+    fn create_dir(dir: &TestDir, name: &str) -> Arc<Path> {
+        let path = dir.0.join(name);
+        std::fs::create_dir(&path).unwrap();
+        path.into()
+    }
+
+    fn create_file_watching() -> BackendStateFileWatching {
+        let watcher = notify_debouncer_full::new_debouncer(Duration::from_millis(100), None, |_| {}).unwrap();
+        BackendStateFileWatching::new(watcher)
+    }
+
+    #[test]
+    fn test_watches_every_world() {
+        let dir = TestDir::new();
+        let mut file_watching = create_file_watching();
+
+        let id = InstanceID::dangling();
+        let target = WatchTarget::InstanceWorldDir { id };
+        let first = create_dir(&dir, "first");
+        let second = create_dir(&dir, "second");
+
+        file_watching.watch_filesystem(first.clone(), target);
+        file_watching.watch_filesystem(second.clone(), target);
+        assert_eq!(file_watching.get_target(&first), Some(&target));
+        assert_eq!(file_watching.get_target(&second), Some(&target));
+
+        assert_eq!(file_watching.remove(&first), Some(target));
+        assert_eq!(file_watching.get_target(&first), None);
+        assert_eq!(file_watching.get_target(&second), Some(&target));
+
+        file_watching.watch_filesystem(first.clone(), target);
+        file_watching.unwatch_subdirectories_of_instance(id);
+        assert_eq!(file_watching.get_target(&first), None);
+        assert_eq!(file_watching.get_target(&second), None);
+        assert!(file_watching.watch_target_to_paths.is_empty());
+    }
+
+    #[test]
+    fn test_single_path_target_is_replaced() {
+        let dir = TestDir::new();
+        let mut file_watching = create_file_watching();
+
+        let target = WatchTarget::InstanceSavesDir {
+            id: InstanceID::dangling(),
+        };
+        let first = create_dir(&dir, "first");
+        let second = create_dir(&dir, "second");
+
+        file_watching.watch_filesystem(first.clone(), target);
+        file_watching.watch_filesystem(second.clone(), target);
+        assert_eq!(file_watching.get_target(&first), None);
+        assert_eq!(file_watching.get_target(&second), Some(&target));
+    }
+
+    #[test]
+    fn test_changing_target_of_path() {
+        let dir = TestDir::new();
+        let mut file_watching = create_file_watching();
+
+        let valid = WatchTarget::InstanceDir {
+            id: InstanceID::dangling(),
+        };
+        let first = create_dir(&dir, "first");
+        let second = create_dir(&dir, "second");
+
+        file_watching.watch_filesystem(first.clone(), WatchTarget::InvalidInstanceDir);
+        file_watching.watch_filesystem(first.clone(), valid);
+        file_watching.watch_filesystem(second.clone(), WatchTarget::InvalidInstanceDir);
+        assert_eq!(file_watching.get_target(&first), Some(&valid));
+        assert_eq!(file_watching.get_target(&second), Some(&WatchTarget::InvalidInstanceDir));
     }
 }

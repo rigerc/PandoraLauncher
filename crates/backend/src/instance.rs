@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
-    io::Read,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -361,14 +360,9 @@ impl Instance {
             return [].into();
         };
 
-        let mut count = 0;
         let mut summaries = Vec::with_capacity(64);
 
         for entry in directory {
-            if count >= 64 {
-                break;
-            }
-
             let Ok(entry) = entry else {
                 log::error!("Error reading directory in saves folder: {:?}", entry.unwrap_err());
                 continue;
@@ -385,8 +379,6 @@ impl Instance {
             let Some(relative_path) = SafePath::new(file_name) else {
                 continue;
             };
-
-            count += 1;
 
             match load_world_summary(saves_path, relative_path) {
                 Ok(summary) => {
@@ -413,18 +405,10 @@ impl Instance {
 
         let mut summaries = Vec::with_capacity(64);
 
-        let mut count = 0;
-
         for path in dirty.iter() {
-            if count >= 64 {
-                break;
-            }
-
             if !path.to_path(folder).is_dir() {
                 continue;
             }
-
-            count += 1;
 
             match load_world_summary(folder, path.clone()) {
                 Ok(summary) => {
@@ -443,10 +427,6 @@ impl Instance {
         }
 
         summaries.sort_by_key(|s| -s.last_played);
-
-        if summaries.len() > 64 {
-            summaries.truncate(64);
-        }
 
         summaries.into()
     }
@@ -1461,20 +1441,16 @@ fn load_world_summary(folder: &Path, relative_path: SafePath) -> anyhow::Result<
         anyhow::bail!("level.dat doesn't exist");
     }
 
-    let compressed = std::fs::read(&level_dat_path)?;
-
-    let mut decoder = flate2::bufread::GzDecoder::new(compressed.as_slice());
-
-    let mut decompressed = Vec::new();
-    decoder.read_to_end(&mut decompressed)?;
-
-    let mut nbt_data = decompressed.as_slice();
-    let result = nbt::decode::read_named(&mut nbt_data)?;
+    let result = crate::worlds::read_level_dat(&level_dat_path)?;
 
     let root = result.as_compound().context("Unable to get root compound")?;
     let data = root.find_compound("Data").context("Unable to get Data")?;
     let last_played: i64 = data.find_numeric("LastPlayed").context("Unable to get LastPlayed")?;
     let level_name = data.find_string("LevelName").cloned().unwrap_or_default();
+
+    let version = data
+        .find_compound("Version")
+        .and_then(|version| version.find_string("Name").map(|name| Arc::from(name.as_str())));
 
     let folder = path.file_name().context("Unable to get filename")?.to_string_lossy();
 
@@ -1504,6 +1480,7 @@ fn load_world_summary(folder: &Path, relative_path: SafePath) -> anyhow::Result<
         title,
         subtitle,
         relative_path,
+        version,
         last_played,
         png_icon: icon,
     })
@@ -1580,4 +1557,39 @@ fn load_servers_summary(
     }
 
     Ok(summaries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worlds::tests::TestDir;
+
+    #[test]
+    fn test_loads_more_than_64_worlds() {
+        let saves = TestDir::new();
+        for i in 0..70 {
+            saves.create_world(&format!("world{i}"), i, 0);
+        }
+
+        let worlds = Instance::load_worlds_all(&saves.0);
+        assert_eq!(worlds.len(), 70);
+        assert!(worlds.is_sorted_by_key(|world| -world.last_played));
+
+        saves.create_world("newest", 1000, 0);
+        let dirty = FxHashSet::from_iter([SafePath::new("newest").unwrap()]);
+        let worlds = Instance::load_worlds_dirty(&saves.0, dirty, worlds);
+        assert_eq!(worlds.len(), 71);
+        assert_eq!(&*worlds[0].title, "Name of newest");
+        assert_eq!(worlds[0].version.as_deref(), Some("1.21.1"));
+    }
+
+    #[test]
+    fn test_loads_world_with_large_level_dat() {
+        let saves = TestDir::new();
+        saves.create_world("modded", 1, 50_000);
+
+        let worlds = Instance::load_worlds_all(&saves.0);
+        assert_eq!(worlds.len(), 1);
+        assert_eq!(&*worlds[0].title, "Name of modded");
+    }
 }

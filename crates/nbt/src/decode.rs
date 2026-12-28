@@ -6,13 +6,28 @@ use byteorder::{BigEndian, ByteOrder, ReadBytesExt};
 
 const DECODE_CAPACITY: usize = 2_097_152;
 
+struct DecodeSize {
+    used: usize,
+    capacity: usize,
+}
+
+impl DecodeSize {
+    fn new(capacity: usize) -> Self {
+        Self { used: 0, capacity }
+    }
+
+    fn exceeded(&self) -> bool {
+        self.used > self.capacity
+    }
+}
+
 pub fn read_protocol(bytes: &mut &[u8]) -> anyhow::Result<NBT> {
     let type_id: u8 = bytes.read_u8()?;
     if type_id == TAG_END_ID.0 {
         return Ok(NBT::new());
     }
 
-    let mut size = 0;
+    let mut size = DecodeSize::new(DECODE_CAPACITY);
 
     let mut nodes = Slab::new();
     let root_index = read_node(bytes, &mut nodes, type_id, 0, &mut size)?;
@@ -25,6 +40,10 @@ pub fn read_protocol(bytes: &mut &[u8]) -> anyhow::Result<NBT> {
 }
 
 pub fn read_named(bytes: &mut &[u8]) -> anyhow::Result<NBT> {
+    read_named_with_capacity(bytes, DECODE_CAPACITY)
+}
+
+pub fn read_named_with_capacity(bytes: &mut &[u8], capacity: usize) -> anyhow::Result<NBT> {
     let type_id: u8 = bytes.read_u8()?;
     if type_id == TAG_END_ID.0 {
         return Ok(NBT::new());
@@ -32,7 +51,7 @@ pub fn read_named(bytes: &mut &[u8]) -> anyhow::Result<NBT> {
         bail!("nbt_decode: root must be a compound, got type_id = {type_id}");
     }
 
-    let mut size = 0;
+    let mut size = DecodeSize::new(capacity);
 
     let mut nodes = Slab::new();
     let name = read_string(bytes, &mut size)?;
@@ -52,33 +71,33 @@ fn read_node(
     nodes: &mut Slab<NBTNode>,
     type_id: u8,
     depth: usize,
-    size: &mut usize,
+    size: &mut DecodeSize,
 ) -> anyhow::Result<usize> {
     debug_assert!(type_id != TAG_END_ID.0, "read_node must not be called with TAG_END");
 
     let node = match TagType(type_id) {
         TAG_BYTE_ID => {
-            *size += 1;
+            size.used += 1;
             NBTNode::Byte(bytes.read_i8()?)
         },
         TAG_SHORT_ID => {
-            *size += 2;
+            size.used += 2;
             NBTNode::Short(bytes.read_i16::<BigEndian>()?)
         },
         TAG_INT_ID => {
-            *size += 4;
+            size.used += 4;
             NBTNode::Int(bytes.read_i32::<BigEndian>()?)
         },
         TAG_LONG_ID => {
-            *size += 8;
+            size.used += 8;
             NBTNode::Long(bytes.read_i64::<BigEndian>()?)
         },
         TAG_FLOAT_ID => {
-            *size += 4;
+            size.used += 4;
             NBTNode::Float(bytes.read_f32::<BigEndian>()?)
         },
         TAG_DOUBLE_ID => {
-            *size += 8;
+            size.used += 8;
             NBTNode::Double(bytes.read_f64::<BigEndian>()?)
         },
         TAG_BYTE_ARRAY_ID => NBTNode::ByteArray(read_byte_array(bytes, size)?),
@@ -113,7 +132,7 @@ fn read_compound(
     bytes: &mut &[u8],
     nodes: &mut Slab<NBTNode>,
     depth: usize,
-    size: &mut usize,
+    size: &mut DecodeSize,
 ) -> anyhow::Result<NBTCompound> {
     let mut children = NBTCompound(Vec::new());
 
@@ -122,7 +141,7 @@ fn read_compound(
         if type_id == TAG_END_ID.0 {
             break Ok(children);
         } else {
-            *size += 8;
+            size.used += 8;
 
             let name = read_string(bytes, size)?;
             let node = read_node(bytes, nodes, type_id, depth, size)?;
@@ -138,7 +157,7 @@ fn read_compound(
 }
 
 #[inline]
-fn read_byte_array(bytes: &mut &[u8], size: &mut usize) -> anyhow::Result<Vec<i8>> {
+fn read_byte_array(bytes: &mut &[u8], size: &mut DecodeSize) -> anyhow::Result<Vec<i8>> {
     let length: i32 = bytes.read_i32::<BigEndian>()?;
     if length < 0 {
         bail!("read_byte_array: length cannot be negative");
@@ -147,8 +166,8 @@ fn read_byte_array(bytes: &mut &[u8], size: &mut usize) -> anyhow::Result<Vec<i8
     }
     let length = length as usize;
 
-    *size += length;
-    if *size > DECODE_CAPACITY {
+    size.used += length;
+    if size.exceeded() {
         bail!("read_byte_array: nbt too large, capacity reached")
     }
 
@@ -160,7 +179,7 @@ fn read_byte_array(bytes: &mut &[u8], size: &mut usize) -> anyhow::Result<Vec<i8
 }
 
 #[inline]
-fn read_string<'a>(bytes: &mut &'a [u8], size: &mut usize) -> anyhow::Result<Cow<'a, str>> {
+fn read_string<'a>(bytes: &mut &'a [u8], size: &mut DecodeSize) -> anyhow::Result<Cow<'a, str>> {
     let length: u16 = bytes.read_u16::<BigEndian>()?;
     if bytes.len() < length as _ {
         bail!(
@@ -171,8 +190,8 @@ fn read_string<'a>(bytes: &mut &'a [u8], size: &mut usize) -> anyhow::Result<Cow
     }
     let length = length as usize;
 
-    *size += length + 24;
-    if *size > DECODE_CAPACITY {
+    size.used += length + 24;
+    if size.exceeded() {
         bail!("read_string: nbt too large, capacity reached")
     }
 
@@ -186,7 +205,7 @@ fn read_list(
     bytes: &mut &[u8],
     nodes: &mut Slab<NBTNode>,
     depth: usize,
-    size: &mut usize,
+    size: &mut DecodeSize,
 ) -> anyhow::Result<(u8, Vec<usize>)> {
     let type_id: u8 = bytes.read_u8()?;
 
@@ -201,8 +220,8 @@ fn read_list(
     } else {
         let length = length as usize;
 
-        *size += length * 8;
-        if *size > DECODE_CAPACITY {
+        size.used += length * 8;
+        if size.exceeded() {
             bail!("read_list: nbt too large, capacity reached")
         }
 
@@ -217,7 +236,7 @@ fn read_list(
 }
 
 #[inline]
-fn read_int_array(bytes: &mut &[u8], size: &mut usize) -> anyhow::Result<Vec<i32>> {
+fn read_int_array(bytes: &mut &[u8], size: &mut DecodeSize) -> anyhow::Result<Vec<i32>> {
     let length: i32 = bytes.read_i32::<BigEndian>()?;
     if length < 0 {
         bail!("read_int_array: length cannot be negative");
@@ -226,8 +245,8 @@ fn read_int_array(bytes: &mut &[u8], size: &mut usize) -> anyhow::Result<Vec<i32
     }
     let length = length as usize;
 
-    *size += length * 4;
-    if *size > DECODE_CAPACITY {
+    size.used += length * 4;
+    if size.exceeded() {
         bail!("read_int_array: nbt too large, capacity reached")
     }
 
@@ -240,7 +259,7 @@ fn read_int_array(bytes: &mut &[u8], size: &mut usize) -> anyhow::Result<Vec<i32
 }
 
 #[inline]
-fn read_long_array(bytes: &mut &[u8], size: &mut usize) -> anyhow::Result<Vec<i64>> {
+fn read_long_array(bytes: &mut &[u8], size: &mut DecodeSize) -> anyhow::Result<Vec<i64>> {
     let length: i32 = bytes.read_i32::<BigEndian>()?;
 
     if length < 0 {
@@ -250,8 +269,8 @@ fn read_long_array(bytes: &mut &[u8], size: &mut usize) -> anyhow::Result<Vec<i6
     }
     let length = length as usize;
 
-    *size += length * 8;
-    if *size > DECODE_CAPACITY {
+    size.used += length * 8;
+    if size.exceeded() {
         bail!("read_long_array: nbt too large, capacity reached")
     }
 
@@ -261,4 +280,19 @@ fn read_long_array(bytes: &mut &[u8], size: &mut usize) -> anyhow::Result<Vec<i6
     let mut values = vec![0; length];
     byteorder::BigEndian::read_i64_into(arr_bytes, values.as_mut_slice());
     Ok(values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_capacity() {
+        let mut nbt = NBT::new();
+        nbt.as_compound_mut().unwrap().insert_byte_array("large", vec![0; DECODE_CAPACITY]);
+        let encoded = encode::write_named(&nbt);
+
+        assert!(read_named(&mut encoded.as_slice()).is_err());
+        assert_eq!(read_named_with_capacity(&mut encoded.as_slice(), DECODE_CAPACITY * 2).unwrap(), nbt);
+    }
 }

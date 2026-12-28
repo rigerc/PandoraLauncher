@@ -53,6 +53,11 @@ directories = "6.0.0"
 flate2 = "1.1.5"
 ftree = { path = "crates/ftree"}
 futures = "0.3.31"
+# Don't add a `rev` to gpui or gpui_platform: gpui-component uses gpui without one, and a mismatch
+# builds two incompatible copies. Cargo.lock pins the commit.
+# To update a crate, run `cargo update --manifest-path <repo>/Cargo.toml -p <crate>` from outside the
+# repo (inside it, cargo only sees the versions in vendor/), then ./vendor.sh. Always pass -p: a full
+# update also moves gpui to the latest zed commit.
 gpui = { git = "https://github.com/zed-industries/zed" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 gpui-component = { git = "https://github.com/longbridge/gpui-component.git", rev = "ff3eb1128ac1058f1bb88e777744ce1237aa3b79" }

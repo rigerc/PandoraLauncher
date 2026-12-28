@@ -35,6 +35,7 @@ use crate::{
     meta::{MetadataRequest, MetadataResult},
     modal_action::ModalAction,
     notify_signal::KeepAliveNotifySignalHandle,
+    safe_path::SafePath,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +182,17 @@ pub enum MessageToBackend {
     },
     RequestLoadWorlds {
         id: InstanceID,
+    },
+    RenameWorld {
+        id: InstanceID,
+        world: SafePath,
+        name: Arc<str>,
+    },
+    DeleteWorld {
+        id: InstanceID,
+        world: SafePath,
+        backup: bool,
+        modal_action: ModalAction,
     },
     RequestLoadServers {
         id: InstanceID,

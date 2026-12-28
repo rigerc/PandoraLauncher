@@ -1409,6 +1409,16 @@ sv = "Lista"
 ru = "Список"
 fr = "Liste"
 it = "Lista"
+[common.size.kib]
+en = "KiB"
+tr = "KiB"
+pl = "KiB"
+de = "KiB"
+hu = "KiB"
+sv = "KiB"
+ru = "КиБ"
+fr = "KiB"
+it = "KiB"
 [common.size.mib]
 en = "MiB"
 tr = "MiB"
@@ -1419,6 +1429,16 @@ sv = "MiB"
 ru = "МиБ"
 fr = "MiB"
 it = "MiB"
+[common.size.gib]
+en = "GiB"
+tr = "GiB"
+pl = "GiB"
+de = "GiB"
+hu = "GiB"
+sv = "GiB"
+ru = "ГиБ"
+fr = "GiB"
+it = "GiB"
 
 [file_system.open_folder.error]
 en = "Unable to open folder: ${err: std::io::Error}"
@@ -1814,6 +1834,26 @@ sv = "Världar"
 ru = "Миры"
 fr = "Mondes"
 it = "Mondi"
+[instance.worlds.empty]
+en = "No worlds yet"
+[instance.worlds.name]
+en = "World name"
+[instance.worlds.open_folder]
+en = "Open world folder"
+[instance.worlds.rename]
+en = "Rename world"
+[instance.worlds.delete]
+en = "Delete world"
+[instance.worlds.delete_title]
+en = "Delete World: ${name: &str}"
+[instance.worlds.delete_warning]
+en = "This will permanently delete the world '${name: &str}' (${folder: &str}). It can't be recovered without a backup"
+[instance.worlds.delete_synced_warning]
+en = "This world is synced, so it will also be deleted from: ${instances: &str}"
+[instance.worlds.backup_first]
+en = "Back up first (saved to the backups folder)"
+[instance.worlds.delete_error]
+en = "Error deleting world"
 [instance.servers]
 en = "Servers"
 tr = "Sunucular"

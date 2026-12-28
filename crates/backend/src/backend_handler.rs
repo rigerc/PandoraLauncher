@@ -71,6 +71,7 @@ use crate::{
     mod_metadata::{ContentUpdateAction, ContentUpdateKey},
     pakku::{PakkuError, PakkuPack},
     skin_manager::SkinManager,
+    worlds::WorldError,
 };
 
 fn pakku_error_message(error: PakkuError) -> Arc<str> {
@@ -469,6 +470,32 @@ impl BackendState {
             },
             MessageToBackend::RequestLoadWorlds { id } => {
                 tokio::task::spawn(Instance::load_worlds(self.clone(), id));
+            },
+            MessageToBackend::RenameWorld { id, world, name } => {
+                let backend = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(err) = crate::worlds::rename_world(&backend, id, &world, &name) {
+                        log::error!("Unable to rename world {world:?}: {err:?}");
+                        backend.send.send_error(format!("Unable to rename world: {err}"));
+                    }
+                });
+            },
+            MessageToBackend::DeleteWorld {
+                id,
+                world,
+                backup,
+                modal_action,
+            } => {
+                let backend = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    match crate::worlds::delete_world(&backend, id, &world, backup, &modal_action) {
+                        Ok(()) | Err(WorldError::Cancelled) => modal_action.set_finished(),
+                        Err(err) => {
+                            log::error!("Unable to delete world {world:?}: {err:?}");
+                            modal_action.set_finished_with_error(err.to_string().into());
+                        },
+                    }
+                });
             },
             MessageToBackend::RequestLoadServers { id } => {
                 tokio::task::spawn(Instance::load_servers(self.clone(), id));

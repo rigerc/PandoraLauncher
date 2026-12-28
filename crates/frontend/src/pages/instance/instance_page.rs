@@ -22,7 +22,7 @@ use crate::{
         instance::{
             content_subpage::InstanceContentSubpage, logs_subpage::InstanceLogsSubpage,
             quickplay_subpage::InstanceQuickplaySubpage, screenshots_subpage::InstanceScreenshotsSubpage,
-            settings_subpage::InstanceSettingsSubpage,
+            settings_subpage::InstanceSettingsSubpage, worlds_subpage::InstanceWorldsSubpage,
         },
         page::Page,
     },
@@ -205,28 +205,25 @@ impl Render for InstancePage {
             self.subpage = InstanceSubpage::LiveGameOutput(desired_output.clone());
         }
 
-        let selected_index = match &self.subpage {
-            InstanceSubpage::Quickplay(_) => 0,
-            InstanceSubpage::Logs(_) => 1,
-            InstanceSubpage::Mods(_) => 2,
-            InstanceSubpage::ResourcePacks(_) => 3,
-            InstanceSubpage::Screenshots(_) => 4,
-            InstanceSubpage::Shaders(_) => 5,
-            InstanceSubpage::Settings(_) => {
-                if show_shader_tab {
-                    6
-                } else {
-                    5
-                }
-            },
-            InstanceSubpage::LiveGameOutput(_) => {
-                if show_shader_tab {
-                    7
-                } else {
-                    6
-                }
-            },
-        };
+        let mut tabs = vec![
+            (InstanceSubpageType::Quickplay, t::instance::quickplay()),
+            (InstanceSubpageType::Logs, t::instance::logs::title()),
+            (InstanceSubpageType::Mods, t::instance::content::mods()),
+            (InstanceSubpageType::ResourcePacks, t::instance::content::resourcepacks()),
+            (InstanceSubpageType::Worlds, t::instance::worlds()),
+            (InstanceSubpageType::Screenshots, t::instance::screenshots()),
+        ];
+        if show_shader_tab {
+            tabs.push((InstanceSubpageType::Shaders, t::instance::content::shaders()));
+        }
+        tabs.push((InstanceSubpageType::Settings, t::settings::title()));
+        if show_live_game_output {
+            tabs.push((InstanceSubpageType::LiveGameOutput, t::instance::live_game_output()));
+        }
+
+        let page_type = self.subpage.page_type();
+        let selected_index = tabs.iter().position(|(tab, _)| *tab == page_type).unwrap_or(0);
+        let (tab_types, labels): (Vec<_>, Vec<_>) = tabs.into_iter().unzip();
 
         v_flex()
             .size_full()
@@ -235,45 +232,11 @@ impl Render for InstancePage {
                     .prefix(div().w_4())
                     .selected_index(selected_index)
                     .underline()
-                    .child(Tab::new().label(t::instance::quickplay()))
-                    .child(Tab::new().label(t::instance::logs::title()))
-                    .child(Tab::new().label(t::instance::content::mods()))
-                    .child(Tab::new().label(t::instance::content::resourcepacks()))
-                    .child(Tab::new().label(t::instance::screenshots()))
-                    .when(show_shader_tab, |this| this.child(Tab::new().label(t::instance::content::shaders())))
-                    .child(Tab::new().label(t::settings::title()))
-                    .when(show_live_game_output, |this| {
-                        this.child(Tab::new().label(t::instance::live_game_output()))
-                    })
-                    .on_click(cx.listener(move |_, index, _, cx| {
-                        let page_type = match *index {
-                            0 => InstanceSubpageType::Quickplay,
-                            1 => InstanceSubpageType::Logs,
-                            2 => InstanceSubpageType::Mods,
-                            3 => InstanceSubpageType::ResourcePacks,
-                            4 => InstanceSubpageType::Screenshots,
-                            5 => {
-                                if show_shader_tab {
-                                    InstanceSubpageType::Shaders
-                                } else {
-                                    InstanceSubpageType::Settings
-                                }
-                            },
-                            6 => {
-                                if show_shader_tab {
-                                    InstanceSubpageType::Settings
-                                } else if show_live_game_output {
-                                    InstanceSubpageType::LiveGameOutput
-                                } else {
-                                    return;
-                                }
-                            },
-                            7 => InstanceSubpageType::LiveGameOutput,
-                            _ => {
-                                return;
-                            },
-                        };
-                        InterfaceConfig::get_mut(cx).instance_subpage = page_type;
+                    .children(labels.into_iter().map(|label| Tab::new().label(label)))
+                    .on_click(cx.listener(move |_, index: &usize, _, cx| {
+                        if let Some(tab) = tab_types.get(*index) {
+                            InterfaceConfig::get_mut(cx).instance_subpage = *tab;
+                        }
                     })),
             )
             .child(v_flex().flex_1().min_h_0().size_full().child(self.subpage.clone().into_any_element()))
@@ -288,6 +251,7 @@ pub enum InstanceSubpageType {
     Logs,
     Mods,
     ResourcePacks,
+    Worlds,
     Screenshots,
     Shaders,
     Settings,
@@ -318,6 +282,9 @@ impl InstanceSubpageType {
             InstanceSubpageType::ResourcePacks => InstanceSubpage::ResourcePacks(cx.new(|cx| {
                 InstanceContentSubpage::new(instance, ContentType::ResourcePacks, data, backend_handle, window, cx)
             })),
+            InstanceSubpageType::Worlds => {
+                InstanceSubpage::Worlds(cx.new(|cx| InstanceWorldsSubpage::new(instance, data, window, cx)))
+            },
             InstanceSubpageType::Screenshots => {
                 InstanceSubpage::Screenshots(cx.new(|cx| InstanceScreenshotsSubpage::new(instance, data, window, cx)))
             },
@@ -344,6 +311,7 @@ pub enum InstanceSubpage {
     Logs(Entity<InstanceLogsSubpage>),
     Mods(Entity<InstanceContentSubpage>),
     ResourcePacks(Entity<InstanceContentSubpage>),
+    Worlds(Entity<InstanceWorldsSubpage>),
     Screenshots(Entity<InstanceScreenshotsSubpage>),
     Shaders(Entity<InstanceContentSubpage>),
     Settings(Entity<InstanceSettingsSubpage>),
@@ -357,6 +325,7 @@ impl InstanceSubpage {
             InstanceSubpage::Logs(_) => InstanceSubpageType::Logs,
             InstanceSubpage::Mods(_) => InstanceSubpageType::Mods,
             InstanceSubpage::ResourcePacks(_) => InstanceSubpageType::ResourcePacks,
+            InstanceSubpage::Worlds(_) => InstanceSubpageType::Worlds,
             InstanceSubpage::Screenshots(_) => InstanceSubpageType::Screenshots,
             InstanceSubpage::Shaders(_) => InstanceSubpageType::Shaders,
             InstanceSubpage::Settings(_) => InstanceSubpageType::Settings,
@@ -370,6 +339,7 @@ impl InstanceSubpage {
             Self::Logs(entity) => entity.into_any_element(),
             Self::Mods(entity) => entity.into_any_element(),
             Self::ResourcePacks(entity) => entity.into_any_element(),
+            Self::Worlds(entity) => entity.into_any_element(),
             Self::Screenshots(entity) => entity.into_any_element(),
             Self::Shaders(entity) => entity.into_any_element(),
             Self::Settings(entity) => entity.into_any_element(),

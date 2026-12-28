@@ -2115,6 +2115,7 @@ enum PrelaunchModCopySource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worlds::tests::TestDir;
 
     #[test]
     fn only_rejected_credentials_are_discarded() {
@@ -2129,26 +2130,10 @@ mod tests {
         assert!(!LoginError::CancelledByUser.is_credentials_rejected());
     }
 
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("pandora_test_{}", Uuid::new_v4()));
-            std::fs::create_dir(&path).unwrap();
-            Self(path.canonicalize().unwrap())
-        }
-
-        fn create_dir(&self, name: &str) -> Arc<Path> {
-            let path = self.0.join(name);
-            std::fs::create_dir(&path).unwrap();
-            path.into()
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            _ = std::fs::remove_dir_all(&self.0);
-        }
+    fn create_dir(dir: &TestDir, name: &str) -> Arc<Path> {
+        let path = dir.0.join(name);
+        std::fs::create_dir(&path).unwrap();
+        path.into()
     }
 
     fn create_file_watching() -> BackendStateFileWatching {
@@ -2163,8 +2148,8 @@ mod tests {
 
         let id = InstanceID::dangling();
         let target = WatchTarget::InstanceWorldDir { id };
-        let first = dir.create_dir("first");
-        let second = dir.create_dir("second");
+        let first = create_dir(&dir, "first");
+        let second = create_dir(&dir, "second");
 
         file_watching.watch_filesystem(first.clone(), target);
         file_watching.watch_filesystem(second.clone(), target);
@@ -2190,8 +2175,8 @@ mod tests {
         let target = WatchTarget::InstanceSavesDir {
             id: InstanceID::dangling(),
         };
-        let first = dir.create_dir("first");
-        let second = dir.create_dir("second");
+        let first = create_dir(&dir, "first");
+        let second = create_dir(&dir, "second");
 
         file_watching.watch_filesystem(first.clone(), target);
         file_watching.watch_filesystem(second.clone(), target);
@@ -2207,8 +2192,8 @@ mod tests {
         let valid = WatchTarget::InstanceDir {
             id: InstanceID::dangling(),
         };
-        let first = dir.create_dir("first");
-        let second = dir.create_dir("second");
+        let first = create_dir(&dir, "first");
+        let second = create_dir(&dir, "second");
 
         file_watching.watch_filesystem(first.clone(), WatchTarget::InvalidInstanceDir);
         file_watching.watch_filesystem(first.clone(), valid);

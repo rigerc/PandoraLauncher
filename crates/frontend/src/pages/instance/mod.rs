@@ -4,3 +4,4 @@ pub mod logs_subpage;
 pub mod quickplay_subpage;
 pub mod screenshots_subpage;
 pub mod settings_subpage;
+pub mod worlds_subpage;

@@ -1,4 +1,7 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use bridge::{
     handle::BackendHandle,
@@ -236,6 +239,12 @@ pub struct InstanceEntry {
     pub content_states: ContentStates,
     pub content: enum_map::EnumMap<ContentFolder, Entity<Option<Arc<[InstanceContentSummary]>>>>,
     pub live_game_output: Option<Entity<crate::game_output::GameOutputRoot>>,
+}
+
+impl InstanceEntry {
+    pub fn saves_folder(&self) -> PathBuf {
+        self.dot_minecraft_folder.join("saves")
+    }
 }
 
 #[derive(Clone)]

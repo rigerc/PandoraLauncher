@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
-    io::Read,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -1435,9 +1434,6 @@ fn read_disabled_children_for(
     Some(aux.disabled_children)
 }
 
-// Mod loaders can store large registries in level.dat, so this needs to be higher than the default nbt capacity
-const LEVEL_DAT_CAPACITY: usize = 100 * 1024 * 1024;
-
 fn load_world_summary(folder: &Path, relative_path: SafePath) -> anyhow::Result<InstanceWorldSummary> {
     let path = relative_path.to_path(folder);
     let level_dat_path = path.join("level.dat");
@@ -1445,23 +1441,16 @@ fn load_world_summary(folder: &Path, relative_path: SafePath) -> anyhow::Result<
         anyhow::bail!("level.dat doesn't exist");
     }
 
-    let compressed = std::fs::read(&level_dat_path)?;
-
-    let decoder = flate2::bufread::GzDecoder::new(compressed.as_slice());
-
-    let mut decompressed = Vec::new();
-    decoder.take(LEVEL_DAT_CAPACITY as u64 + 1).read_to_end(&mut decompressed)?;
-    if decompressed.len() > LEVEL_DAT_CAPACITY {
-        anyhow::bail!("level.dat is too large");
-    }
-
-    let mut nbt_data = decompressed.as_slice();
-    let result = nbt::decode::read_named_with_capacity(&mut nbt_data, LEVEL_DAT_CAPACITY)?;
+    let result = crate::worlds::read_level_dat(&level_dat_path)?;
 
     let root = result.as_compound().context("Unable to get root compound")?;
     let data = root.find_compound("Data").context("Unable to get Data")?;
     let last_played: i64 = data.find_numeric("LastPlayed").context("Unable to get LastPlayed")?;
     let level_name = data.find_string("LevelName").cloned().unwrap_or_default();
+
+    let version = data
+        .find_compound("Version")
+        .and_then(|version| version.find_string("Name").map(|name| Arc::from(name.as_str())));
 
     let folder = path.file_name().context("Unable to get filename")?.to_string_lossy();
 
@@ -1491,6 +1480,7 @@ fn load_world_summary(folder: &Path, relative_path: SafePath) -> anyhow::Result<
         title,
         subtitle,
         relative_path,
+        version,
         last_played,
         png_icon: icon,
     })
@@ -1571,48 +1561,12 @@ fn load_servers_summary(
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
     use super::*;
-
-    struct TestSaves(PathBuf);
-
-    impl TestSaves {
-        fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("pandora_test_{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-
-        fn create_world(&self, folder: &str, last_played: i64, registry_entries: usize) {
-            let mut nbt = nbt::NBT::new();
-            let mut root = nbt.as_compound_mut().unwrap();
-            let mut data = root.create_compound("Data");
-            data.insert_string("LevelName", format!("Name of {folder}"));
-            data.insert_long("LastPlayed", last_played);
-            let mut registry = root.create_list("Registry", nbt::TAG_COMPOUND_ID);
-            for i in 0..registry_entries {
-                registry.create_compound().insert_string("K", format!("examplemod:block_{i}"));
-            }
-
-            let world = self.0.join(folder);
-            std::fs::create_dir(&world).unwrap();
-            let file = std::fs::File::create(world.join("level.dat")).unwrap();
-            let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
-            encoder.write_all(&nbt::encode::write_named(&nbt)).unwrap();
-            encoder.finish().unwrap();
-        }
-    }
-
-    impl Drop for TestSaves {
-        fn drop(&mut self) {
-            _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::worlds::tests::TestDir;
 
     #[test]
     fn test_loads_more_than_64_worlds() {
-        let saves = TestSaves::new();
+        let saves = TestDir::new();
         for i in 0..70 {
             saves.create_world(&format!("world{i}"), i, 0);
         }
@@ -1626,11 +1580,12 @@ mod tests {
         let worlds = Instance::load_worlds_dirty(&saves.0, dirty, worlds);
         assert_eq!(worlds.len(), 71);
         assert_eq!(&*worlds[0].title, "Name of newest");
+        assert_eq!(worlds[0].version.as_deref(), Some("1.21.1"));
     }
 
     #[test]
     fn test_loads_world_with_large_level_dat() {
-        let saves = TestSaves::new();
+        let saves = TestDir::new();
         saves.create_world("modded", 1, 50_000);
 
         let worlds = Instance::load_worlds_all(&saves.0);

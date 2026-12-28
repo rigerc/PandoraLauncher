@@ -70,6 +70,7 @@ pub struct InstanceWorldSummary {
     pub title: Arc<str>,
     pub subtitle: Arc<str>,
     pub relative_path: SafePath,
+    pub version: Option<Arc<str>>,
     pub last_played: i64,
     pub png_icon: Option<UniqueBytes>,
 }

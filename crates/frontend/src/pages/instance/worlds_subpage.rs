@@ -1,19 +1,21 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bridge::{
     handle::BackendHandle,
     instance::InstanceWorldSummary,
     message::{BridgeDataLoadState, MessageToBackend, QuickPlayLaunch},
+    modal_action::ModalAction,
     safe_path::SafePath,
     serial::AtomicOptionSerial,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, IndexPath, Sizable,
+    ActiveTheme as _, IndexPath, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     list::{List, ListDelegate, ListItem, ListState},
     menu::{DropdownMenu, PopupMenuItem},
+    notification::{Notification, NotificationType},
     spinner::Spinner,
     v_flex,
 };
@@ -32,6 +34,7 @@ pub struct InstanceWorldsSubpage {
     worlds_state: BridgeDataLoadState,
     worlds_serial: AtomicOptionSerial,
     world_list: Entity<ListState<WorldManagementListDelegate>>,
+    _import_task: Option<Task<()>>,
 }
 
 impl InstanceWorldsSubpage {
@@ -80,7 +83,56 @@ impl InstanceWorldsSubpage {
             worlds_state,
             worlds_serial: AtomicOptionSerial::default(),
             world_list,
+            _import_task: None,
         }
+    }
+
+    fn select_import(&mut self, directories: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Not all platforms are able to select both files and folders at the same time
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: !directories,
+            directories,
+            multiple: true,
+            prompt: Some(t::instance::worlds::import_select().into()),
+        });
+
+        let entity = cx.entity();
+        self._import_task = Some(window.spawn(cx, async move |cx| {
+            let Ok(result) = receiver.await else {
+                return;
+            };
+            _ = cx.update_window_entity(&entity, move |this, window, cx| match result {
+                Ok(Some(paths)) => this.import(&paths, window, cx),
+                Ok(None) => {},
+                Err(error) => {
+                    let notification = Notification::new()
+                        .autohide(false)
+                        .with_type(NotificationType::Error)
+                        .title(error.to_string());
+                    window.push_notification(notification, cx);
+                },
+            });
+        }));
+    }
+
+    fn import(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+
+        let modal_action = ModalAction::default();
+        modals::generic::show_modal(
+            window,
+            cx,
+            t::instance::worlds::import_progress().into(),
+            t::instance::worlds::import_error().into(),
+            modal_action.clone(),
+        );
+        self.backend_handle.send(MessageToBackend::ImportWorlds {
+            id: self.instance.read(cx).id,
+            paths: paths.iter().map(|path| path.as_path().into()).collect(),
+            modal_action,
+        });
     }
 }
 
@@ -93,10 +145,37 @@ impl Render for InstanceWorldsSubpage {
                 .send_with_serial(MessageToBackend::RequestLoadWorlds { id }, &self.worlds_serial);
         }
 
+        let page = cx.entity();
+        let header = h_flex().gap_3().mb_1().ml_1().child(div().text_lg().child(t::instance::worlds())).child(
+            Button::new("import")
+                .label(t::instance::worlds::import())
+                .success()
+                .compact()
+                .small()
+                .dropdown_menu(move |menu, window, _| {
+                    let zip = PopupMenuItem::new(t::instance::worlds::import_from_zip())
+                        .icon(PandoraIcon::Archive)
+                        .on_click(window.listener_for(&page, |page: &mut Self, _: &ClickEvent, window, cx| {
+                            page.select_import(false, window, cx);
+                        }));
+                    let folder = PopupMenuItem::new(t::instance::worlds::import_from_folder())
+                        .icon(PandoraIcon::Folder)
+                        .on_click(window.listener_for(&page, |page: &mut Self, _: &ClickEvent, window, cx| {
+                            page.select_import(true, window, cx);
+                        }));
+                    menu.item(zip).item(folder)
+                }),
+        );
+
         let bg_opacity = InterfaceConfig::get(cx).bg_opacity();
         let theme = cx.theme();
-        v_flex().p_4().size_full().child(
+        v_flex().p_4().size_full().child(header).child(
             v_flex()
+                .id("world-list-area")
+                .drag_over(|style, _: &ExternalPaths, _, cx| style.bg(cx.theme().accent))
+                .on_drop(cx.listener(|page, paths: &ExternalPaths, window, cx| {
+                    page.import(paths.paths(), window, cx);
+                }))
                 .text_base()
                 .size_full()
                 .border_1()
@@ -285,6 +364,36 @@ impl ListDelegate for WorldManagementListDelegate {
                             modals::rename_world::open_rename_world(id, &summary, backend_handle.clone(), window, cx);
                         }
                     });
+                    let copy = PopupMenuItem::new(t::instance::worlds::copy()).icon(PandoraIcon::Copy).on_click({
+                        let instance = instance.clone();
+                        let data = data.clone();
+                        let summary = summary.clone();
+                        move |_, window, cx| {
+                            let id = instance.read(cx).id;
+                            modals::copy_world::open_copy_world(id, &summary, &data, window, cx);
+                        }
+                    });
+                    let backup =
+                        PopupMenuItem::new(t::instance::worlds::backup()).icon(PandoraIcon::Archive).on_click({
+                            let instance = instance.clone();
+                            let backend_handle = data.backend_handle.clone();
+                            let summary = summary.clone();
+                            move |_, window, cx| {
+                                let modal_action = ModalAction::default();
+                                modals::generic::show_modal(
+                                    window,
+                                    cx,
+                                    t::instance::worlds::backup_progress(&summary.title).into(),
+                                    t::instance::worlds::backup_error().into(),
+                                    modal_action.clone(),
+                                );
+                                backend_handle.send(MessageToBackend::BackupWorld {
+                                    id: instance.read(cx).id,
+                                    world: summary.relative_path.clone(),
+                                    modal_action,
+                                });
+                            }
+                        });
                     let delete =
                         PopupMenuItem::new(t::instance::worlds::delete()).icon(PandoraIcon::Trash2).on_click({
                             let instance = instance.clone();
@@ -294,7 +403,7 @@ impl ListDelegate for WorldManagementListDelegate {
                                 modals::delete_world::open_delete_world(&instance, &summary, &data, window, cx);
                             }
                         });
-                    menu.item(open_folder).item(rename).separator().item(delete)
+                    menu.item(open_folder).item(rename).item(copy).item(backup).separator().item(delete)
                 }
             });
 

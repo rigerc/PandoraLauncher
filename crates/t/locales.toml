@@ -1854,6 +1854,34 @@ en = "This world is synced, so it will also be deleted from: ${instances: &str}"
 en = "Back up first (saved to the backups folder)"
 [instance.worlds.delete_error]
 en = "Error deleting world"
+[instance.worlds.copy]
+en = "Copy world"
+[instance.worlds.copy_to]
+en = "Copy to instance"
+[instance.worlds.copy_version_warning]
+en = "This world was last opened in ${world: &str}, but the instance uses ${instance: &str}. Opening a world in an older version can damage it"
+[instance.worlds.copy_progress]
+en = "Copying World: ${name: &str}"
+[instance.worlds.copy_error]
+en = "Error copying world"
+[instance.worlds.backup]
+en = "Back up world"
+[instance.worlds.backup_progress]
+en = "Backing up World: ${name: &str}"
+[instance.worlds.backup_error]
+en = "Error backing up world"
+[instance.worlds.import]
+en = "Import"
+[instance.worlds.import_from_zip]
+en = "From zip file"
+[instance.worlds.import_from_folder]
+en = "From folder"
+[instance.worlds.import_select]
+en = "Import worlds"
+[instance.worlds.import_progress]
+en = "Importing worlds"
+[instance.worlds.import_error]
+en = "Error importing worlds"
 [instance.servers]
 en = "Servers"
 tr = "Sunucular"

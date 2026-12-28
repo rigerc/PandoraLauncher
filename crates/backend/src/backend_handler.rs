@@ -71,7 +71,6 @@ use crate::{
     mod_metadata::{ContentUpdateAction, ContentUpdateKey},
     pakku::{PakkuError, PakkuPack},
     skin_manager::SkinManager,
-    worlds::WorldError,
 };
 
 fn pakku_error_message(error: PakkuError) -> Arc<str> {
@@ -486,16 +485,47 @@ impl BackendState {
                 backup,
                 modal_action,
             } => {
-                let backend = self.clone();
-                tokio::task::spawn_blocking(move || {
-                    match crate::worlds::delete_world(&backend, id, &world, backup, &modal_action) {
-                        Ok(()) | Err(WorldError::Cancelled) => modal_action.set_finished(),
-                        Err(err) => {
-                            log::error!("Unable to delete world {world:?}: {err:?}");
-                            modal_action.set_finished_with_error(err.to_string().into());
-                        },
-                    }
+                crate::worlds::spawn_action(
+                    self.clone(),
+                    modal_action,
+                    "delete world",
+                    move |backend, modal_action| crate::worlds::delete_world(backend, id, &world, backup, modal_action),
+                );
+            },
+            MessageToBackend::BackupWorld {
+                id,
+                world,
+                modal_action,
+            } => {
+                crate::worlds::spawn_action(
+                    self.clone(),
+                    modal_action,
+                    "back up world",
+                    move |backend, modal_action| crate::worlds::backup_world(backend, id, &world, modal_action),
+                );
+            },
+            MessageToBackend::CopyWorld {
+                id,
+                world,
+                target,
+                name,
+                modal_action,
+            } => {
+                crate::worlds::spawn_action(self.clone(), modal_action, "copy world", move |backend, modal_action| {
+                    crate::worlds::copy_world(backend, id, &world, target, &name, modal_action)
                 });
+            },
+            MessageToBackend::ImportWorlds {
+                id,
+                paths,
+                modal_action,
+            } => {
+                crate::worlds::spawn_action(
+                    self.clone(),
+                    modal_action,
+                    "import worlds",
+                    move |backend, modal_action| crate::worlds::import_worlds(backend, id, &paths, modal_action),
+                );
             },
             MessageToBackend::RequestLoadServers { id } => {
                 tokio::task::spawn(Instance::load_servers(self.clone(), id));

@@ -161,7 +161,7 @@ impl BackendState {
             FilesystemEvent::Remove(path) => {
                 let paths = self.file_watching.write().all_paths(path.clone());
                 for path in paths {
-                    let target = self.file_watching.write().remove(&path);
+                    let target = self.file_watching.write().remove_with_children(&path);
                     self.handle_filesystem_remove_event(path, target, after_debounce_effects).await;
                 }
             },
@@ -172,13 +172,13 @@ impl BackendState {
                 {
                     let from_paths = self.file_watching.write().all_paths(from.clone());
                     for from in from_paths {
-                        let to = from_parent.join(to_name).into();
+                        let to = from.with_file_name(to_name).into();
 
-                        let target = self.file_watching.write().remove(&from);
+                        let target = self.file_watching.write().remove_with_children(&from);
                         if let Some(target) = target
                             && self.filesystem_handle_renamed(target, &from, &to, after_debounce_effects).await
                         {
-                            return;
+                            continue;
                         }
                         self.handle_filesystem_remove_event(from, target, after_debounce_effects).await;
                         self.handle_filesystem_change_event(to, after_debounce_effects).await;
@@ -186,11 +186,11 @@ impl BackendState {
                 } else {
                     let from_paths = self.file_watching.write().all_paths(from.clone());
                     for from in from_paths {
-                        let target = self.file_watching.write().remove(&from);
+                        let target = self.file_watching.write().remove_with_children(&from);
                         self.handle_filesystem_remove_event(from, target, after_debounce_effects).await;
                     }
 
-                    let to_paths = self.file_watching.write().all_paths(from.clone());
+                    let to_paths = self.file_watching.write().all_paths(to.clone());
                     for to in to_paths {
                         self.handle_filesystem_change_event(to, after_debounce_effects).await;
                     }

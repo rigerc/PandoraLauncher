@@ -1873,15 +1873,14 @@ impl BackendState {
 
 pub struct WatchDisableState<'a> {
     file_watching: &'a mut BackendStateFileWatching,
-    paths: Vec<Arc<Path>>,
+    paths: Vec<(Arc<Path>, WatchTarget)>,
 }
 
 impl<'a> Drop for WatchDisableState<'a> {
     fn drop(&mut self) {
-        for path in self.paths.drain(..) {
-            if let Err(err) = self.file_watching.watcher.watch(&path, notify::RecursiveMode::NonRecursive) {
-                log::error!("Unable to watch filesystem: {:?}", err);
-            }
+        // The real paths might have changed, so they need to be resolved again
+        for (path, target) in self.paths.drain(..) {
+            self.file_watching.watch_filesystem(path, target);
         }
     }
 }
@@ -1934,7 +1933,11 @@ impl BackendStateFileWatching {
             log::debug!("Watching {:?} (real path {:?}) as {:?}", path, canonical, target);
         }
 
-        if let Err(err) = self.watcher.watch(&path, notify::RecursiveMode::NonRecursive) {
+        // Always watch the real path. Many links can point to the same folder, but inotify only has a single watch
+        // for it, so events would only be reported for the last link. See all_paths for the opposite direction
+        if !self.is_real_path_watched(&canonical)
+            && let Err(err) = self.watcher.watch(&canonical, notify::RecursiveMode::NonRecursive)
+        {
             log::error!("Unable to watch filesystem: {:?}", err);
             return;
         }
@@ -1958,18 +1961,33 @@ impl BackendStateFileWatching {
     }
 
     pub fn disable_watching<'a>(&'a mut self, path: &Path) -> WatchDisableState<'a> {
-        let mut paths = Vec::new();
+        let canonical = path.canonicalize().ok();
 
-        for watching in self.watching.keys() {
-            if watching.starts_with(path) && self.watcher.unwatch(watching).is_ok() {
-                paths.push(watching.clone());
-            }
+        let paths: Vec<_> = self
+            .watching
+            .iter()
+            .filter(|(watching, _)| {
+                let real_path = self.symlink_link_to_src.get(*watching).unwrap_or(*watching);
+                watching.starts_with(path)
+                    || real_path.starts_with(path)
+                    || canonical.as_ref().is_some_and(|canonical| real_path.starts_with(canonical))
+            })
+            .map(|(watching, target)| (watching.clone(), *target))
+            .collect();
+
+        for (path, _) in &paths {
+            self.unwatch(path);
         }
 
         WatchDisableState {
             file_watching: self,
             paths,
         }
+    }
+
+    fn is_real_path_watched(&self, real_path: &Path) -> bool {
+        self.symlink_src_to_links.contains_key(real_path)
+            || (self.watching.contains_key(real_path) && !self.symlink_link_to_src.contains_key(real_path))
     }
 
     pub fn get_target(&self, path: &Path) -> Option<&WatchTarget> {
@@ -1998,6 +2016,27 @@ impl BackendStateFileWatching {
         }
     }
 
+    /// Like `remove`, but also stops watching the real path if nothing else refers to it
+    fn unwatch(&mut self, path: &Path) -> Option<WatchTarget> {
+        let real_path = self.symlink_link_to_src.get(path).cloned().unwrap_or_else(|| path.into());
+        let target = self.remove(path)?;
+        if !self.is_real_path_watched(&real_path) {
+            _ = self.watcher.unwatch(&real_path);
+        }
+        Some(target)
+    }
+
+    /// Must be used when a path was removed or renamed. Everything inside of it needs to be watched again,
+    /// even if the path comes back later
+    pub fn remove_with_children(&mut self, path: &Path) -> Option<WatchTarget> {
+        let target = self.remove(path)?;
+        let children: Vec<_> = self.watching.keys().filter(|child| child.starts_with(path)).cloned().collect();
+        for child in children {
+            self.unwatch(&child);
+        }
+        Some(target)
+    }
+
     pub fn unwatch_subdirectories_of_instance(&mut self, id: InstanceID) {
         let targets = [
             WatchTarget::InstanceDotMinecraftDir { id },
@@ -2008,46 +2047,35 @@ impl BackendStateFileWatching {
         let content_folder_targets = ContentFolder::iter().map(|folder| WatchTarget::InstanceContentDir { id, folder });
         for target in targets.into_iter().chain(content_folder_targets) {
             for path in self.watch_target_to_paths.remove(&target).unwrap_or_default() {
-                self.remove(&path);
-                _ = self.watcher.unwatch(&path);
+                self.unwatch(&path);
             }
         }
     }
 
-    pub fn all_paths(&self, path: Arc<Path>) -> Vec<Arc<Path>> {
-        let mut paths = Vec::new();
+    /// Converts the real path of an event to all paths that are being watched
+    pub fn all_paths(&self, path: Arc<Path>) -> IndexSet<Arc<Path>> {
+        let is_watched = |path: &Path| {
+            self.watching.contains_key(path) || path.parent().is_some_and(|parent| self.watching.contains_key(parent))
+        };
 
-        if self.watching.contains_key(&path) {
-            paths.push(path.clone());
-        } else if let Some(parent) = path.parent()
-            && self.watching.contains_key(parent)
-        {
-            paths.push(path.clone());
+        let mut paths = IndexSet::new();
+
+        if is_watched(&path) {
+            paths.insert(path.clone());
         }
 
         if let Some(links) = self.symlink_src_to_links.get(&path) {
-            for link in links {
-                if self.watching.contains_key(link) {
-                    paths.push(link.clone());
-                } else if let Some(link_parent) = link.parent()
-                    && self.watching.contains_key(link_parent)
-                {
-                    paths.push(link.clone());
-                }
-            }
+            paths.extend(links.iter().filter(|link| is_watched(link)).cloned());
         }
 
         if let Some(parent) = path.parent()
             && let Some(filename) = path.file_name()
+            && let Some(links) = self.symlink_src_to_links.get(parent)
         {
-            if let Some(links) = self.symlink_src_to_links.get(parent) {
-                for link_parent in links {
-                    let child_link: Arc<Path> = link_parent.join(filename).into();
-                    if self.watching.contains_key(&child_link) {
-                        paths.push(child_link.clone());
-                    } else if self.watching.contains_key(link_parent) {
-                        paths.push(child_link.clone());
-                    }
+            for link_parent in links {
+                let child_link: Arc<Path> = link_parent.join(filename).into();
+                if is_watched(&child_link) {
+                    paths.insert(child_link);
                 }
             }
         }
@@ -2200,5 +2228,78 @@ mod tests {
         file_watching.watch_filesystem(second.clone(), WatchTarget::InvalidInstanceDir);
         assert_eq!(file_watching.get_target(&first), Some(&valid));
         assert_eq!(file_watching.get_target(&second), Some(&WatchTarget::InvalidInstanceDir));
+    }
+
+    #[test]
+    fn test_removing_path_forgets_children() {
+        let dir = TestDir::new();
+        let mut file_watching = create_file_watching();
+
+        let id = InstanceID::dangling();
+        let saves = create_dir(&dir, "saves");
+        let world = create_dir(&dir, "saves/world");
+        let other = create_dir(&dir, "saves_other");
+
+        file_watching.watch_filesystem(saves.clone(), WatchTarget::InstanceSavesDir { id });
+        file_watching.watch_filesystem(world.clone(), WatchTarget::InstanceWorldDir { id });
+        file_watching.watch_filesystem(other.clone(), WatchTarget::InstanceWorldDir { id });
+
+        assert_eq!(file_watching.remove_with_children(&saves), Some(WatchTarget::InstanceSavesDir { id }));
+        assert_eq!(file_watching.get_target(&world), None);
+        assert!(file_watching.get_target(&other).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_shared_folder_reports_changes_for_every_link() {
+        let dir = TestDir::new();
+        let synced = create_dir(&dir, "synced");
+        let links: Vec<Arc<Path>> = ["first", "second"]
+            .into_iter()
+            .map(|name| {
+                let link = dir.0.join(name);
+                std::os::unix::fs::symlink(&synced, &link).unwrap();
+                link.into()
+            })
+            .collect();
+
+        let (send, recv) = std::sync::mpsc::channel();
+        let watcher = notify_debouncer_full::new_debouncer(Duration::from_millis(50), None, send).unwrap();
+        let mut file_watching = BackendStateFileWatching::new(watcher);
+
+        let ids = [0, 1].map(|index| InstanceID { index, generation: 0 });
+        for (link, id) in links.iter().zip(ids) {
+            file_watching.watch_filesystem(link.clone(), WatchTarget::InstanceSavesDir { id });
+        }
+
+        let expected = |links: &[Arc<Path>], name: &str| -> Vec<Arc<Path>> {
+            links.iter().map(|link| link.join(name).into()).collect()
+        };
+
+        // Paths that need to be updated after creating a world in the shared folder
+        let changed_paths = |file_watching: &BackendStateFileWatching, name: &str| -> Vec<Arc<Path>> {
+            std::fs::create_dir(synced.join(name)).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while let Ok(events) = recv.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                for event in events.unwrap() {
+                    if let Some(path) = event.paths.iter().find(|path| path.ends_with(name)) {
+                        return file_watching.all_paths(path.as_path().into()).into_iter().collect();
+                    }
+                }
+            }
+            Vec::new()
+        };
+
+        assert_eq!(changed_paths(&file_watching, "world1"), expected(&links, "world1"));
+
+        // The folder must still be watched for the remaining instance
+        file_watching.unwatch_subdirectories_of_instance(ids[1]);
+        assert_eq!(changed_paths(&file_watching, "world2"), expected(&links[..1], "world2"));
+
+        drop(file_watching.disable_watching(&dir.0));
+        assert_eq!(changed_paths(&file_watching, "world3"), expected(&links[..1], "world3"));
+
+        file_watching.unwatch_subdirectories_of_instance(ids[0]);
+        assert!(!file_watching.is_real_path_watched(&synced));
     }
 }

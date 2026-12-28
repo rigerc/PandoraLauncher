@@ -361,14 +361,9 @@ impl Instance {
             return [].into();
         };
 
-        let mut count = 0;
         let mut summaries = Vec::with_capacity(64);
 
         for entry in directory {
-            if count >= 64 {
-                break;
-            }
-
             let Ok(entry) = entry else {
                 log::error!("Error reading directory in saves folder: {:?}", entry.unwrap_err());
                 continue;
@@ -385,8 +380,6 @@ impl Instance {
             let Some(relative_path) = SafePath::new(file_name) else {
                 continue;
             };
-
-            count += 1;
 
             match load_world_summary(saves_path, relative_path) {
                 Ok(summary) => {
@@ -413,18 +406,10 @@ impl Instance {
 
         let mut summaries = Vec::with_capacity(64);
 
-        let mut count = 0;
-
         for path in dirty.iter() {
-            if count >= 64 {
-                break;
-            }
-
             if !path.to_path(folder).is_dir() {
                 continue;
             }
-
-            count += 1;
 
             match load_world_summary(folder, path.clone()) {
                 Ok(summary) => {
@@ -443,10 +428,6 @@ impl Instance {
         }
 
         summaries.sort_by_key(|s| -s.last_played);
-
-        if summaries.len() > 64 {
-            summaries.truncate(64);
-        }
 
         summaries.into()
     }
@@ -1454,6 +1435,9 @@ fn read_disabled_children_for(
     Some(aux.disabled_children)
 }
 
+// Mod loaders can store large registries in level.dat, so this needs to be higher than the default nbt capacity
+const LEVEL_DAT_CAPACITY: usize = 100 * 1024 * 1024;
+
 fn load_world_summary(folder: &Path, relative_path: SafePath) -> anyhow::Result<InstanceWorldSummary> {
     let path = relative_path.to_path(folder);
     let level_dat_path = path.join("level.dat");
@@ -1463,13 +1447,16 @@ fn load_world_summary(folder: &Path, relative_path: SafePath) -> anyhow::Result<
 
     let compressed = std::fs::read(&level_dat_path)?;
 
-    let mut decoder = flate2::bufread::GzDecoder::new(compressed.as_slice());
+    let decoder = flate2::bufread::GzDecoder::new(compressed.as_slice());
 
     let mut decompressed = Vec::new();
-    decoder.read_to_end(&mut decompressed)?;
+    decoder.take(LEVEL_DAT_CAPACITY as u64 + 1).read_to_end(&mut decompressed)?;
+    if decompressed.len() > LEVEL_DAT_CAPACITY {
+        anyhow::bail!("level.dat is too large");
+    }
 
     let mut nbt_data = decompressed.as_slice();
-    let result = nbt::decode::read_named(&mut nbt_data)?;
+    let result = nbt::decode::read_named_with_capacity(&mut nbt_data, LEVEL_DAT_CAPACITY)?;
 
     let root = result.as_compound().context("Unable to get root compound")?;
     let data = root.find_compound("Data").context("Unable to get Data")?;
@@ -1580,4 +1567,74 @@ fn load_servers_summary(
     }
 
     Ok(summaries)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    struct TestSaves(PathBuf);
+
+    impl TestSaves {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("pandora_test_{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn create_world(&self, folder: &str, last_played: i64, registry_entries: usize) {
+            let mut nbt = nbt::NBT::new();
+            let mut root = nbt.as_compound_mut().unwrap();
+            let mut data = root.create_compound("Data");
+            data.insert_string("LevelName", format!("Name of {folder}"));
+            data.insert_long("LastPlayed", last_played);
+            let mut registry = root.create_list("Registry", nbt::TAG_COMPOUND_ID);
+            for i in 0..registry_entries {
+                registry.create_compound().insert_string("K", format!("examplemod:block_{i}"));
+            }
+
+            let world = self.0.join(folder);
+            std::fs::create_dir(&world).unwrap();
+            let file = std::fs::File::create(world.join("level.dat")).unwrap();
+            let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+            encoder.write_all(&nbt::encode::write_named(&nbt)).unwrap();
+            encoder.finish().unwrap();
+        }
+    }
+
+    impl Drop for TestSaves {
+        fn drop(&mut self) {
+            _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_loads_more_than_64_worlds() {
+        let saves = TestSaves::new();
+        for i in 0..70 {
+            saves.create_world(&format!("world{i}"), i, 0);
+        }
+
+        let worlds = Instance::load_worlds_all(&saves.0);
+        assert_eq!(worlds.len(), 70);
+        assert!(worlds.is_sorted_by_key(|world| -world.last_played));
+
+        saves.create_world("newest", 1000, 0);
+        let dirty = FxHashSet::from_iter([SafePath::new("newest").unwrap()]);
+        let worlds = Instance::load_worlds_dirty(&saves.0, dirty, worlds);
+        assert_eq!(worlds.len(), 71);
+        assert_eq!(&*worlds[0].title, "Name of newest");
+    }
+
+    #[test]
+    fn test_loads_world_with_large_level_dat() {
+        let saves = TestSaves::new();
+        saves.create_world("modded", 1, 50_000);
+
+        let worlds = Instance::load_worlds_all(&saves.0);
+        assert_eq!(worlds.len(), 1);
+        assert_eq!(&*worlds[0].title, "Name of modded");
+    }
 }

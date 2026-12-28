@@ -101,8 +101,7 @@ impl World {
         self.folder.to_path(&self.saves_path)
     }
 
-    // Reload the world for every instance that shares the saves folder.
-    // The file watcher can't be relied on, it only reports changes for one of the instances
+    // Reload the world for every instance that shares the saves folder, without waiting for the file watcher
     fn refresh(&self, backend: &Arc<BackendState>) {
         let removed = !self.path().exists();
 

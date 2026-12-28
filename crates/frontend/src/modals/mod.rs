@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod associate_source;
 pub mod change_version;
+pub mod copy_world;
 pub mod create_instance;
 pub mod curseforge_install;
 pub mod delete_instance;

@@ -1434,7 +1434,7 @@ fn read_disabled_children_for(
     Some(aux.disabled_children)
 }
 
-fn load_world_summary(folder: &Path, relative_path: SafePath) -> anyhow::Result<InstanceWorldSummary> {
+pub fn load_world_summary(folder: &Path, relative_path: SafePath) -> anyhow::Result<InstanceWorldSummary> {
     let path = relative_path.to_path(folder);
     let level_dat_path = path.join("level.dat");
     if !level_dat_path.is_file() {

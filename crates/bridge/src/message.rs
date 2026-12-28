@@ -194,6 +194,23 @@ pub enum MessageToBackend {
         backup: bool,
         modal_action: ModalAction,
     },
+    BackupWorld {
+        id: InstanceID,
+        world: SafePath,
+        modal_action: ModalAction,
+    },
+    CopyWorld {
+        id: InstanceID,
+        world: SafePath,
+        target: InstanceID,
+        name: Arc<str>,
+        modal_action: ModalAction,
+    },
+    ImportWorlds {
+        id: InstanceID,
+        paths: Vec<Arc<Path>>,
+        modal_action: ModalAction,
+    },
     RequestLoadServers {
         id: InstanceID,
     },
